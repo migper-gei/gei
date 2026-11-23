@@ -938,7 +938,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_SESSION['tipo']) && $_SESSI
                                      <label style="font-size:.78rem;font-weight:700;color:#7b88a0;display:block;margin-bottom:3px;">Dia da semana</label>
                                      <select name="ag_dia_semana" style="padding:5px 8px;border:1.5px solid #c7d4f0;border-radius:6px;font-size:.82rem;color:#182848;">
                                          <?php foreach($dias_semana as $v=>$l): ?>
-                                         <option value="<?php echo $v; ?>" <?php echo (string)$ag['dia_semana']===$v?'selected':''; ?>><?php echo $l; ?></option>
+                                         <option value="<?php echo $v; ?>" <?php echo (int)$ag['dia_semana'] === (int)$v ? 'selected' : ''; ?>><?php echo $l; ?></option>
                                          <?php endforeach; ?>
                                      </select>
                                  </div>
