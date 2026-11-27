@@ -13,15 +13,58 @@ if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
 
-include('svrurl.php');
-include('config.php');
-require('fpdf/fpdf.php');
+// ── Localizar ficheiros necessários ───────────────────────
+// Procura em várias localizações possíveis (mesma pasta, subpastas, pasta acima)
+function gei_localizar(array $candidatos) {
+    foreach ($candidatos as $c) {
+        if (is_file($c)) { return $c; }
+    }
+    http_response_code(500);
+    echo '<h3>Ficheiro necessário não encontrado</h3><p>Caminhos testados:</p><ul>';
+    foreach ($candidatos as $c) { echo '<li>' . htmlspecialchars($c) . '</li>'; }
+    echo '</ul>';
+    exit;
+}
+
+$aqui  = __DIR__;
+$acima = dirname(__DIR__);
+
+require gei_localizar([
+    "$aqui/config/svrurl.php",
+    "$aqui/svrurl.php",
+    "$acima/config/svrurl.php",
+]);
+require gei_localizar([
+    "$aqui/config/config.php",
+    "$aqui/config.php",
+    "$acima/config/config.php",
+]);
+require gei_localizar([
+    "$aqui/lib/fpdf/fpdf.php",
+    "$aqui/fpdf/fpdf.php",
+    "$aqui/fpdf.php",
+    "$acima/lib/fpdf/fpdf.php",
+]);
+
+// ── Conversão de texto para o FPDF ────────────────────────
+// Substitui pdf_txt() (obsoleta desde PHP 8.2).
+// Windows-1252 suporta acentos portugueses e também €, “ ”, – e …
+function pdf_txt($s) {
+    $s = (string)$s;
+    if (function_exists('mb_convert_encoding')) {
+        return mb_convert_encoding($s, 'Windows-1252', 'UTF-8');
+    }
+    if (function_exists('iconv')) {
+        return iconv('UTF-8', 'Windows-1252//TRANSLIT', $s);
+    }
+    return $s;
+}
 
 // Limpar output buffer
 while (ob_get_level()) { ob_end_clean(); }
 
 // ── Validação de parâmetros ───────────────────────────────
-$sql2a   = "SELECT MAX(id) AS me FROM escolas";
+$sql2a    = "SELECT MAX(id) AS me FROM escolas";
 $result2a = mysqli_query($db, $sql2a);
 $rows2a   = mysqli_fetch_row($result2a);
 $maxesc   = $rows2a[0];
@@ -38,7 +81,7 @@ if (empty($_GET["x"]) || empty($_GET["ies"])
 }
 
 // ── Nome da escola ────────────────────────────────────────
-$sql11   = "SELECT nome_escola FROM escolas WHERE id=$idescola";
+$sql11    = "SELECT nome_escola FROM escolas WHERE id=$idescola";
 $result11 = mysqli_query($db, $sql11);
 $rows11   = mysqli_fetch_row($result11);
 $ne       = $rows11[0] ?? '';
@@ -61,26 +104,26 @@ $result0 = mysqli_query($db, $sql0);
 
 $salas = [];
 while ($row0 = mysqli_fetch_assoc($result0)) {
-    $idsa = $row0['id'];
+    $idsa = (int)$row0['id'];
     $nos  = $row0['nome'];
 
     $linhas = [];
 
     // Equipamento por tipo
-    $sql01   = "SELECT tipo, COUNT(*) AS qta
-                FROM equipamento e, salas s
-                WHERE e.id_sala=s.id AND s.id_escola=$idescola AND s.id=$idsa
-                GROUP BY tipo ORDER BY tipo ASC";
+    $sql01    = "SELECT tipo, COUNT(*) AS qta
+                 FROM equipamento e, salas s
+                 WHERE e.id_sala=s.id AND s.id_escola=$idescola AND s.id=$idsa
+                 GROUP BY tipo ORDER BY tipo ASC";
     $result01 = mysqli_query($db, $sql01);
     while ($row = mysqli_fetch_assoc($result01)) {
         $linhas[] = ['tipo' => $row['tipo'], 'qta' => $row['qta']];
     }
 
     // Outro equipamento
-    $sql5   = "SELECT oe.nomeoutro, SUM(oe.qta) AS so
-               FROM outro_equipamento oe, salas s
-               WHERE oe.id_sala=s.id AND s.id_escola=$idescola AND s.id=$idsa
-               GROUP BY oe.nomeoutro ORDER BY oe.nomeoutro";
+    $sql5    = "SELECT oe.nomeoutro, SUM(oe.qta) AS so
+                FROM outro_equipamento oe, salas s
+                WHERE oe.id_sala=s.id AND s.id_escola=$idescola AND s.id=$idsa
+                GROUP BY oe.nomeoutro ORDER BY oe.nomeoutro";
     $result5 = mysqli_query($db, $sql5);
     while ($row5 = mysqli_fetch_assoc($result5)) {
         $linhas[] = ['tipo' => $row5['nomeoutro'], 'qta' => $row5['so']];
@@ -92,12 +135,21 @@ while ($row0 = mysqli_fetch_assoc($result0)) {
 }
 
 // ── Logotipo ──────────────────────────────────────────────
-$logo_pic = null;
+// Deteta o tipo real da imagem (JPEG/PNG/GIF) para o FPDF
+$logo_pic  = null;
+$logo_type = null;
 $result_logo = mysqli_query($db, "SELECT logotipo FROM logotipo LIMIT 1");
 if ($result_logo) {
     $row_logo = mysqli_fetch_assoc($result_logo);
     if (!empty($row_logo['logotipo'])) {
-        $logo_pic = 'data:image/jpeg;base64,' . base64_encode($row_logo['logotipo']);
+        $info = @getimagesizefromstring($row_logo['logotipo']);
+        if ($info) {
+            $tipos = ['image/jpeg' => 'jpg', 'image/png' => 'png', 'image/gif' => 'gif'];
+            if (isset($tipos[$info['mime']])) {
+                $logo_type = $tipos[$info['mime']];
+                $logo_pic  = 'data://' . $info['mime'] . ';base64,' . base64_encode($row_logo['logotipo']);
+            }
+        }
     }
 }
 
@@ -107,6 +159,7 @@ mysqli_close($db);
 class GEI_PDF extends FPDF {
 
     public $logo_pic  = null;
+    public $logo_type = null;
     public $doc_title = '';
     public $subtitulo = '';
 
@@ -116,14 +169,14 @@ class GEI_PDF extends FPDF {
         $this->Rect(0, 0, 210, 22, 'F');
 
         // Logotipo
-        if ($this->logo_pic) {
+        if ($this->logo_pic && $this->logo_type) {
             $info = @getimagesize($this->logo_pic);
             if ($info) {
                 $ratio = $info[0] / $info[1];
                 $h = 16; $w = $h * $ratio;
                 if ($w > 30) { $w = 30; $h = $w / $ratio; }
                 $y = (22 - $h) / 2;
-                $this->Image($this->logo_pic, 6, $y, $w, $h, 'png');
+                $this->Image($this->logo_pic, 6, $y, $w, $h, $this->logo_type);
             }
         }
 
@@ -131,14 +184,14 @@ class GEI_PDF extends FPDF {
         $this->SetFont('Arial', 'B', 13);
         $this->SetTextColor(255, 255, 255);
         $this->SetXY(0, 4);
-        $this->Cell(210, 8, utf8_decode($this->doc_title), 0, 1, 'C');
+        $this->Cell(210, 8, pdf_txt($this->doc_title), 0, 1, 'C');
 
         // Subtítulo (nome da escola)
         $this->SetFont('Arial', '', 8);
         $this->SetTextColor(180, 200, 230);
         $this->SetXY(0, 12);
-        $this->Cell(105, 5, utf8_decode($this->subtitulo), 0, 0, 'C');
-        $this->Cell(105, 5, utf8_decode('Gerado em: ' . date('d/m/Y H:i')), 0, 1, 'C');
+        $this->Cell(105, 5, pdf_txt($this->subtitulo), 0, 0, 'C');
+        $this->Cell(105, 5, pdf_txt('Gerado em: ' . date('d/m/Y H:i')), 0, 1, 'C');
 
         $this->SetTextColor(30, 42, 69);
         $this->SetY(28);
@@ -151,7 +204,7 @@ class GEI_PDF extends FPDF {
         $this->Ln(1);
         $this->SetFont('Arial', 'I', 7);
         $this->SetTextColor(123, 136, 160);
-        $this->Cell(0, 5, utf8_decode('Página ' . $this->PageNo() . ' / {nb}'), 0, 0, 'C');
+        $this->Cell(0, 5, pdf_txt('Página ' . $this->PageNo() . ' / {nb}'), 0, 0, 'C');
     }
 }
 
@@ -159,6 +212,7 @@ class GEI_PDF extends FPDF {
 $pdf = new GEI_PDF();
 $pdf->AliasNbPages();
 $pdf->logo_pic  = $logo_pic;
+$pdf->logo_type = $logo_type;
 $pdf->doc_title = 'QUANTIDADE DE EQUIPAMENTO POR SALA';
 $pdf->subtitulo = $ne;
 $pdf->SetMargins(10, 10, 10);
@@ -172,7 +226,7 @@ foreach ($salas as $sala) {
     $pdf->SetFillColor(24, 40, 72);
     $pdf->SetTextColor(255, 255, 255);
     $pdf->SetFont('Arial', 'B', 8);
-    $pdf->Cell(190, 8, utf8_decode('SALA: ' . $sala['nome']), 1, 1, 'L', true);
+    $pdf->Cell(190, 8, pdf_txt('SALA: ' . $sala['nome']), 1, 1, 'L', true);
 
     // Cabeçalho da tabela
     $pdf->SetFillColor(75, 108, 183);
@@ -180,7 +234,7 @@ foreach ($salas as $sala) {
     $pdf->SetFont('Arial', 'B', 8);
     $pdf->SetDrawColor(200, 210, 230);
     $pdf->SetLineWidth(0.3);
-    $pdf->Cell(140, 8, utf8_decode('TIPO / OUTRO EQUIPAMENTO'), 1, 0, 'C', true);
+    $pdf->Cell(140, 8, pdf_txt('TIPO / OUTRO EQUIPAMENTO'), 1, 0, 'C', true);
     $pdf->Cell(50,  8, 'QUANTIDADE', 1, 1, 'C', true);
 
     // Linhas de dados
@@ -191,9 +245,9 @@ foreach ($salas as $sala) {
 
     foreach ($sala['linhas'] as $linha) {
         $pdf->SetFillColor($fill ? 240 : 255, $fill ? 244 : 255, $fill ? 251 : 255);
-        $pdf->Cell(140, 7, utf8_decode($linha['tipo']), 1, 0, 'L', true);
+        $pdf->Cell(140, 7, pdf_txt($linha['tipo']), 1, 0, 'L', true);
         $pdf->Cell(50,  7, $linha['qta'],               1, 1, 'C', true);
-        $total_sala += $linha['qta'];
+        $total_sala += (int)$linha['qta'];
         $fill = !$fill;
     }
 
@@ -201,7 +255,7 @@ foreach ($salas as $sala) {
     $pdf->SetFillColor(75, 108, 183);
     $pdf->SetTextColor(255, 255, 255);
     $pdf->SetFont('Arial', 'B', 8);
-    $pdf->Cell(190, 7, utf8_decode('Total: ' . $total_sala), 1, 1, 'R', true);
+    $pdf->Cell(190, 7, pdf_txt('Total: ' . $total_sala), 1, 1, 'R', true);
 
     $pdf->Ln(4);
 }
@@ -209,4 +263,3 @@ foreach ($salas as $sala) {
 // ── Output ────────────────────────────────────────────────
 $pdf->Output('I', 'Equipamentos_por_sala.pdf');
 exit;
-?>
