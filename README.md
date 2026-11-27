@@ -5,6 +5,7 @@
 - Comparar lado a lado as especificações técnicas de dois ou mais equipamentos
 - Definição dos dados da Instituição / Base de Dados
 - Registo das tomadas de rede de cada sala
+- Feedback do autor da avaria relativo à reparação
 
   
 # GEI Versão 17 (maio 2026): Testar em: https://gei.miguelarpereira.pt/    
